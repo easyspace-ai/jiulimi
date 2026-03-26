@@ -6,7 +6,9 @@ import (
 	"github.com/cloudwego/eino/compose"
 )
 
-// NewInMemoryStore 创建基于内存的 CheckPoint 存储
+// NewInMemoryStore creates an in-process CheckPoint store for Eino Runners.
+// State does not survive process restarts; use a compose.CheckPointStore backed by disk/DB
+// when aligning with Deer-style cross-turn graph persistence.
 func NewInMemoryStore() compose.CheckPointStore {
 	return &inMemoryStore{
 		mem: map[string][]byte{},

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { 
   PanelLeftClose, 
   PanelLeftOpen, 
@@ -11,8 +12,10 @@ import {
 } from 'lucide-react'
 import { useAppStore } from '../../stores'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { SettingsDialog } from '@/components/settings/settings-dialog'
 
 export function TopBar() {
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const {
     leftSidebarVisible,
     rightSidebarVisible,
@@ -129,11 +132,14 @@ export function TopBar() {
         </DropdownMenu>
         
         <button
+          type="button"
           className="p-1.5 rounded hover:bg-nav-hover transition-colors"
-          title="设置"
+          title="设置（Deer 式配置）"
+          onClick={() => setSettingsOpen(true)}
         >
           <Settings size={16} />
         </button>
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       </div>
     </div>
   )

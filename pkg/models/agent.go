@@ -23,6 +23,9 @@ type Agent struct {
 	// Tool list (JSON array)
 	ToolNames JSONB `gorm:"type:jsonb" json:"tool_names"`
 
+	// HarnessDefaults stores thinking/plan/subagent/reasoning/deer_mode defaults for runs with this agent.
+	HarnessDefaults JSONB `gorm:"type:jsonb" json:"harness_defaults,omitempty"`
+
 	// MCP servers configuration (JSON array)
 	MCPServers JSONB `gorm:"type:jsonb" json:"mcp_servers"`
 

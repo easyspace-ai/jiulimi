@@ -17,6 +17,7 @@ type MCPClient struct {
 	Client *client.Client
 }
 
+// setupMCPClients reads MCP definitions via config.Get() (reloadable by updating the on-disk TOML and restarting the process).
 func setupMCPClients(ctx context.Context) (mcpClients []MCPClient, err error) {
 
 	mcpClients = make([]MCPClient, 0)

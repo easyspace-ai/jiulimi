@@ -53,10 +53,22 @@ export interface StreamToolCall {
   function?: { name?: string; arguments?: string }
 }
 
+/** @deprecated use StreamingToolRun */
 export interface StreamingToolRow {
   name: string
   arguments?: string
   phase: 'preparing' | 'ready'
+}
+
+/** One tool invocation during an assistant turn (streaming UI). */
+export interface StreamingToolRun {
+  /** Tool call id from model when present */
+  id?: string
+  name: string
+  arguments?: string
+  /** Streamed tool output / result body */
+  result: string
+  phase: 'preparing' | 'ready' | 'running' | 'completed'
 }
 
 export interface ModelConfig {
@@ -75,6 +87,17 @@ export interface MCPServerConfig {
   command?: string
   args?: string[]
   url?: string
+}
+
+/** Persisted agent-level harness defaults (merged before thread/message metadata). */
+export interface HarnessDefaults {
+  thinking_enabled?: boolean
+  is_plan_mode?: boolean
+  subagent_enabled?: boolean
+  max_concurrent_subagents?: number
+  reasoning_effort?: string
+  /** flash | standard | pro | ultra — bundle preset; if set, overrides the three booleans until metadata overrides */
+  deer_mode?: string
 }
 
 export interface AgentSkill {
@@ -113,6 +136,44 @@ export interface CreateAgentRequest {
   skill_ids?: string[]
   tool_names?: string[]
   metadata?: Record<string, string>
+  harness_defaults?: HarnessDefaults
+}
+
+export interface AgentNameCheckResult {
+  available: boolean
+  name: string
+}
+
+export interface FatherAgentInfo {
+  id: string
+  name: string
+}
+
+export interface AgentBundleFileRow {
+  path: string
+  size: number
+}
+
+export interface AgentBundleEntry {
+  path: string
+  is_dir: boolean
+  size: number
+}
+
+export interface ListAgentBundleResponse {
+  entries: AgentBundleEntry[]
+  files: AgentBundleFileRow[]
+}
+
+export interface UpdateAgentRequest {
+  name?: string
+  description?: string
+  system_prompt?: string
+  model_config?: ModelConfig
+  tool_names?: string[]
+  mcp_servers?: MCPServerConfig[]
+  tags?: string[]
+  harness_defaults?: HarnessDefaults
 }
 
 /** DB/source field; use claw_source for ChatClaw-style builtin|market|local. */
@@ -159,4 +220,55 @@ export interface MarketExploreResult {
 
 export interface MarketSearchResponse {
   results: MarketSkill[]
+}
+
+/** Gateway GET /v1/model-providers item. */
+export interface ModelProviderSummary {
+  id: string
+  name: string
+  base_url: string
+  api_key_set: boolean
+  api_key_masked?: string
+  model_count?: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ProviderModelEntry {
+  id: string
+  provider_id: string
+  model_id: string
+  display_name: string
+  capabilities: string[]
+  deer_model_name: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ModelProviderDetailResponse {
+  id: string
+  name: string
+  base_url: string
+  api_key_set: boolean
+  api_key_masked?: string
+  created_at?: string
+  updated_at?: string
+  models: ProviderModelEntry[]
+}
+
+export interface ModelProviderListResponse {
+  providers: ModelProviderSummary[]
+}
+
+export interface TestModelProviderResponse {
+  ok: boolean
+  url?: string
+  status?: number
+  error?: string
+}
+
+export interface ImportModelsResponse {
+  imported: number
+  skipped: number
+  ids?: string[]
 }

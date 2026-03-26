@@ -12,9 +12,7 @@ import (
 	"github.com/cloudwego/eino/components/model"
 
 	"lginx/pkg/providers/ark"
-	"lginx/pkg/providers/claude"
 	"lginx/pkg/providers/deepseek"
-	"lginx/pkg/providers/gemini"
 	"lginx/pkg/providers/ollama"
 	"lginx/pkg/providers/openai"
 	"lginx/pkg/providers/openrouter"
@@ -41,22 +39,39 @@ type Config struct {
 	APIKey   string // API 密钥
 	BaseURL  string // API 地址
 	Model    string // 模型名称
+	// ThinkingEnabled 启用 extended reasoning（OpenAI 兼容路径通过 ReasoningEffort；其它提供者可能忽略）。
+	ThinkingEnabled bool
+	ReasoningEffort string // minimal/low/medium/high（主要 OpenAI）
 }
 
 // Factory 模型创建函数类型
-type Factory func(ctx context.Context, apiKey, baseURL, modelName string) (model.ToolCallingChatModel, error)
+type Factory func(ctx context.Context, cfg *Config) (model.ToolCallingChatModel, error)
 
 var factories = map[Type]Factory{}
 
+func legacyFactory(f func(ctx context.Context, apiKey, baseURL, modelName string) (model.ToolCallingChatModel, error)) Factory {
+	return func(ctx context.Context, cfg *Config) (model.ToolCallingChatModel, error) {
+		return f(ctx, cfg.APIKey, cfg.BaseURL, cfg.Model)
+	}
+}
+
 func init() {
-	Register(OpenAI, openai.New)
-	Register(DeepSeek, deepseek.New)
-	Register(Claude, claude.New)
-	Register(Ollama, ollama.New)
-	Register(Ark, ark.New)
-	Register(Gemini, gemini.New)
-	Register(Qwen, qwen.New)
-	Register(OpenRouter, openrouter.New)
+	Register(OpenAI, func(ctx context.Context, cfg *Config) (model.ToolCallingChatModel, error) {
+		return openai.NewChat(ctx, &openai.ChatConfig{
+			APIKey:          cfg.APIKey,
+			BaseURL:         cfg.BaseURL,
+			Model:           cfg.Model,
+			ThinkingEnabled: cfg.ThinkingEnabled,
+			ReasoningEffort: cfg.ReasoningEffort,
+		})
+	})
+	Register(OpenRouter, legacyFactory(openrouter.New))
+	Register(DeepSeek, legacyFactory(deepseek.New))
+	Register(Claude, newClaudeChatModel)
+	Register(Ollama, legacyFactory(ollama.New))
+	Register(Ark, legacyFactory(ark.New))
+	Register(Gemini, newGeminiChatModel)
+	Register(Qwen, legacyFactory(qwen.New))
 }
 
 // Register 注册提供者工厂函数
@@ -76,12 +91,11 @@ func NewChatModel(ctx context.Context, cfg *Config) (model.ToolCallingChatModel,
 		return nil, fmt.Errorf("未知的模型提供者: %s", t)
 	}
 
-	return f(ctx, cfg.APIKey, cfg.BaseURL, cfg.Model)
+	return f(ctx, cfg)
 }
 
-// NewChatModelFromEnv 从环境变量创建聊天模型。
-// 优先级：LGINX_VOLC_ARK_*（火山方舟 Coding API）> FEIKONG_*（通用兼容路径）。
-func NewChatModelFromEnv(ctx context.Context) (model.ToolCallingChatModel, error) {
+// ChatConfigFromEnv builds provider Config from environment (no model instantiation).
+func ChatConfigFromEnv() *Config {
 	if key := strings.TrimSpace(os.Getenv("LGINX_VOLC_ARK_API_KEY")); key != "" {
 		base := strings.TrimSpace(os.Getenv("LGINX_VOLC_ARK_BASE_URL"))
 		if base == "" {
@@ -91,19 +105,25 @@ func NewChatModelFromEnv(ctx context.Context) (model.ToolCallingChatModel, error
 		if m == "" {
 			m = "doubao-seed-2.0-code"
 		}
-		return NewChatModel(ctx, &Config{
+		return &Config{
 			Provider: Ark,
 			APIKey:   key,
 			BaseURL:  base,
 			Model:    m,
-		})
+		}
 	}
-	return NewChatModel(ctx, &Config{
+	return &Config{
 		Provider: Type(os.Getenv("FEIKONG_PROVIDER")),
 		APIKey:   os.Getenv("FEIKONG_OPENAI_API_KEY"),
 		BaseURL:  os.Getenv("FEIKONG_OPENAI_BASE_URL"),
 		Model:    os.Getenv("FEIKONG_OPENAI_MODEL"),
-	})
+	}
+}
+
+// NewChatModelFromEnv 从环境变量创建聊天模型。
+// 优先级：LGINX_VOLC_ARK_*（火山方舟 Coding API）> FEIKONG_*（通用兼容路径）。
+func NewChatModelFromEnv(ctx context.Context) (model.ToolCallingChatModel, error) {
+	return NewChatModel(ctx, ChatConfigFromEnv())
 }
 
 // Detect 从 BaseURL 或模型名称自动检测提供者类型

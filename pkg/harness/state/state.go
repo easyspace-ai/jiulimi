@@ -1,5 +1,7 @@
 package state
 
+import "github.com/cloudwego/eino/adk"
+
 // State is threaded through harness middleware before each agent turn.
 //
 // Field contract (which middleware owns each field):
@@ -9,7 +11,8 @@ package state
 //   - Title: TitleMiddleware — generated conversation title (first turn).
 //   - TitleSource / IsFirstTurn: set by runtime.ExecuteTurn for TitleMiddleware.
 //   - Todos: TodoListMiddleware — plan-mode tasks (when implemented).
-//   - Artifacts, ViewedImages: reserved for downstream middlewares.
+//   - Artifacts: present_files tool merges user-visible output paths (virtual mnt/user-data/outputs/...).
+//   - ViewedImages: reserved for vision / view middleware.
 //   - Extra: extension map for app-specific data without forking State.
 type State struct {
 	ThreadID    string
@@ -21,6 +24,15 @@ type State struct {
 	TitleSource string
 	// IsFirstTurn is true when history was empty before this user message.
 	IsFirstTurn bool
+	// TurnHistory is a mutable copy of the ADK message history for this turn (set by runtime.ExecuteTurn).
+	// Middleware may append synthetic tool messages (e.g. dangling tool-call repair). The new user
+	// message is appended by runtime after the chain's Before phase.
+	TurnHistory []adk.Message
+	// ClarificationHalt is set when a clarification-class tool completes in this turn (see runtime event cb).
+	// Downstream may treat the thread as waiting for user clarification.
+	ClarificationHalt bool
+	// LastAssistantReply is the concatenated assistant text for this turn (set by runtime.ExecuteTurn on success).
+	LastAssistantReply string
 	Todos       []TodoItem
 	UploadedFiles []string
 	ViewedImages map[string]string
@@ -47,6 +59,8 @@ type TodoItem struct {
 	ID      string
 	Content string
 	Done    bool
+	// Status is Deer-style: pending, in_progress, completed (optional; Done mirrors completed).
+	Status string
 }
 
 // NewState creates a new empty state

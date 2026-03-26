@@ -15,13 +15,15 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
-import { Loader2, Plus, Bot } from 'lucide-react'
+import { Loader2, Plus, Bot, Sparkles } from 'lucide-react'
+import { FatherBootstrapDialog } from '@/components/lginx/FatherBootstrapDialog'
 
 export function AgentListPanel() {
   const [agents, setAgents] = useState<Agent[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
+  const [fatherOpen, setFatherOpen] = useState(false)
   const selectedAgentId = useAgentWorkspaceStore((s) => s.selectedAgentId)
   const setSelectedAgent = useAgentWorkspaceStore((s) => s.setSelectedAgent)
 
@@ -44,14 +46,20 @@ export function AgentListPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-2 py-2">
-        <Button size="sm" variant="outline" className="h-8 flex-1" onClick={() => setCreateOpen(true)}>
-          <Plus className="h-4 w-4 mr-1" />
-          新建 Agent
+      <div className="flex flex-col gap-2 border-b border-border px-2 py-2">
+        <Button size="sm" variant="default" className="h-8 w-full" onClick={() => setFatherOpen(true)}>
+          <Sparkles className="h-4 w-4 mr-1" />
+          Father 对话创建
         </Button>
-        <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0" title="刷新" onClick={() => void load()}>
-          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <span className="text-xs">↻</span>}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" className="h-8 flex-1" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4 mr-1" />
+            表单新建
+          </Button>
+          <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0" title="刷新" onClick={() => void load()}>
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <span className="text-xs">↻</span>}
+          </Button>
+        </div>
       </div>
       {err && (
         <div className="px-3 py-2 text-xs text-destructive break-words">{err}</div>
@@ -89,6 +97,13 @@ export function AgentListPanel() {
           setCreateOpen(false)
           await load()
           setSelectedAgent(a.id)
+        }}
+      />
+      <FatherBootstrapDialog
+        open={fatherOpen}
+        onOpenChange={(v) => {
+          setFatherOpen(v)
+          if (!v) void load()
         }}
       />
     </div>
@@ -134,7 +149,7 @@ function CreateAgentDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>新建 Agent</DialogTitle>
+          <DialogTitle>表单新建 Agent</DialogTitle>
         </DialogHeader>
         <div className="space-y-3 py-2">
           <div className="space-y-1">

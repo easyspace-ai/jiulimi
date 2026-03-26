@@ -13,7 +13,7 @@ export interface UIState {
   rightSidebarWidth: number;
   
   // 面板状态
-  leftActivePanel: 'files' | 'search' | 'tags' | 'plugins' | 'agents' | 'skills';
+  leftActivePanel: 'chat' | 'files' | 'search' | 'tags' | 'plugins' | 'agents' | 'skills' | 'projects';
   rightActivePanel: 'backlinks' | 'outline' | 'graph';
   
   // 命令面板
@@ -35,7 +35,7 @@ export interface UIActions {
   setRightSidebarWidth: (width: number) => void;
   
   // 面板操作
-  setLeftPanel: (panel: 'files' | 'search' | 'tags' | 'plugins' | 'agents' | 'skills') => void;
+  setLeftPanel: (panel: 'chat' | 'files' | 'search' | 'tags' | 'plugins' | 'agents' | 'skills' | 'projects') => void;
   setRightPanel: (panel: 'backlinks' | 'outline' | 'graph') => void;
   
   // UI 操作

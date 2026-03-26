@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
 	"lginx/pkg/config"
 	"lginx/pkg/harness/sandbox"
+	toolsmcp "lginx/pkg/tools/mcp"
 )
 
 // NoopMemoryLLM satisfies memory.LLMClient when extraction is unused.
@@ -100,6 +102,58 @@ type deerSuggestionsResponse struct {
 	Suggestions []string `json:"suggestions"`
 }
 
+func (s *Server) mcpConfigWritePath() string {
+	if p := os.Getenv("LGINX_CONFIG"); p != "" {
+		return p
+	}
+	if d := os.Getenv("LGINX_DATA_DIR"); d != "" {
+		return filepath.Join(d, "lginx_config.toml")
+	}
+	return filepath.Join(s.dataDir, "lginx_config.toml")
+}
+
+func deerMCPPayloadToTomlServers(d *deerMcpConfig) []config.MCPServer {
+	if d == nil || len(d.MCPServers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(d.MCPServers))
+	for n := range d.MCPServers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]config.MCPServer, 0, len(names))
+	for _, name := range names {
+		srv := d.MCPServers[name]
+		t := strings.TrimSpace(srv.Type)
+		if t == "" {
+			t = "stdio"
+		}
+		e := config.MCPServer{
+			Name:          name,
+			Desc:          srv.Description,
+			Enabled:       srv.Enabled,
+			TransportType: t,
+			Args:          append([]string(nil), srv.Args...),
+		}
+		if srv.Command != nil {
+			e.Command = strings.TrimSpace(*srv.Command)
+		}
+		if srv.URL != nil {
+			e.URL = strings.TrimSpace(*srv.URL)
+		}
+		var envKeys []string
+		for k := range srv.Env {
+			envKeys = append(envKeys, k)
+		}
+		sort.Strings(envKeys)
+		for _, k := range envKeys {
+			e.EnvVars = append(e.EnvVars, k+"="+srv.Env[k])
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 func memoryConfigFromEnv(dataDir string) deerMemoryConfigResponse {
 	enabled := strings.TrimSpace(os.Getenv("LGINX_MEMORY_ENABLED")) == "1" ||
 		strings.TrimSpace(os.Getenv("LGINX_MEMORY_ENABLED")) == "true"
@@ -160,6 +214,24 @@ func (s *Server) deerMemoryData() deerMemoryResponse {
 	out.Facts = facts
 	if len(facts) > 0 {
 		out.LastUpdated = facts[len(facts)-1].CreatedAt
+		var b strings.Builder
+		for i, f := range facts {
+			if i >= 12 {
+				break
+			}
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString("- ")
+			b.WriteString(strings.TrimSpace(f.Content))
+		}
+		summary := strings.TrimSpace(b.String())
+		if summary != "" {
+			out.User.WorkContext = deerMemoryContextSection{
+				Summary:   summary,
+				UpdatedAt: out.LastUpdated,
+			}
+		}
 	}
 	return out
 }
@@ -181,7 +253,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	sendJSON(w, ModelsListResponse{Models: s.models.List()})
+	sendJSON(w, ModelsListResponse{Models: s.mergedDeerModels()})
 }
 
 func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
@@ -190,12 +262,17 @@ func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("model_name")
-	m, ok := s.models.GetByName(name)
-	if !ok {
-		http.Error(w, "model not found", http.StatusNotFound)
+	if m, ok := s.models.GetByName(name); ok {
+		sendJSON(w, m)
 		return
 	}
-	sendJSON(w, m)
+	if id, ok := ParseManagedDeerName(name); ok {
+		if m, ok2 := deerModelResponseFromDB(id); ok2 {
+			sendJSON(w, m)
+			return
+		}
+	}
+	http.Error(w, "model not found", http.StatusNotFound)
 }
 
 func (s *Server) threadUploadsDir(threadID string) string {
@@ -260,13 +337,25 @@ func (s *Server) handleUploadFiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		vpath := sandbox.VirtualMountUserdata + "/uploads/" + base
-		uploaded = append(uploaded, map[string]string{
-			"filename":      base,
-			"size":          strconv.FormatInt(n, 10),
-			"path":          dest,
-			"virtual_path":  vpath,
-			"artifact_url":  fmt.Sprintf("/api/threads/%s/artifacts/mnt/user-data/uploads/%s", threadID, base),
-		})
+		rec := map[string]string{
+			"filename":     base,
+			"size":         strconv.FormatInt(n, 10),
+			"path":         dest,
+			"virtual_path": vpath,
+			"artifact_url": fmt.Sprintf("/api/threads/%s/artifacts/mnt/user-data/uploads/%s", threadID, base),
+		}
+		if wantsMarkitdownConversion(base) {
+			mdName := strings.TrimSuffix(base, filepath.Ext(base)) + ".md"
+			mdDest := filepath.Join(dir, mdName)
+			if err := tryMarkitdownToFile(dest, mdDest); err != nil {
+				_ = stubMarkdownFallback(mdDest, base, err)
+			}
+			rec["markdown_filename"] = mdName
+			rec["markdown_path"] = mdDest
+			rec["markdown_virtual_path"] = sandbox.VirtualMountUserdata + "/uploads/" + mdName
+			rec["markdown_artifact_url"] = fmt.Sprintf("/api/threads/%s/artifacts/mnt/user-data/uploads/%s", threadID, mdName)
+		}
+		uploaded = append(uploaded, rec)
 	}
 	if len(uploaded) == 0 {
 		http.Error(w, "no valid files", http.StatusBadRequest)
@@ -358,6 +447,13 @@ func (s *Server) resolveArtifactPhysical(threadID, rawPath string) (string, erro
 	if p == "" {
 		return "", fmt.Errorf("empty path")
 	}
+	// UI / models often use data/foo.html (thread file tools write under user-data/workspace/).
+	if strings.HasPrefix(p, "data/") {
+		rest := strings.TrimPrefix(strings.TrimPrefix(p, "data/"), "/")
+		p = "mnt/user-data/workspace/" + rest
+	} else if strings.HasPrefix(p, "workspace/") && !strings.HasPrefix(p, "mnt/") {
+		p = "mnt/user-data/" + p
+	}
 	var vpath string
 	switch {
 	case strings.HasPrefix(p, "mnt/user-data"):
@@ -393,8 +489,38 @@ func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	threadID := r.PathValue("thread_id")
 	pathRest := r.PathValue("path")
-	if strings.Contains(pathRest, ".skill/") {
-		http.Error(w, "skill archive artifacts not implemented", http.StatusNotImplemented)
+	if idx := strings.Index(pathRest, ".skill/"); idx >= 0 {
+		prefix := pathRest[:idx+len(".skill")]
+		inner := pathRest[idx+len(".skill/"):]
+		physZip, err := s.resolveArtifactPhysical(threadID, prefix)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		stZ, err := os.Stat(physZip)
+		if err != nil || stZ.IsDir() {
+			http.Error(w, "skill archive not found", http.StatusNotFound)
+			return
+		}
+		data, err := readSkillZipEntry(physZip, inner)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		dl := r.URL.Query().Get("download") == "true"
+		ext := filepath.Ext(inner)
+		ctype := mime.TypeByExtension(ext)
+		if ctype == "" {
+			ctype = http.DetectContentType(data)
+		}
+		w.Header().Set("Content-Type", ctype)
+		if dl {
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(inner)))
+		} else if strings.HasPrefix(ctype, "text/") || ctype == "application/json" {
+			w.Header().Set("Content-Type", ctype+"; charset=utf-8")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 		return
 	}
 	phys, err := s.resolveArtifactPhysical(threadID, pathRest)
@@ -532,10 +658,56 @@ func (s *Server) handlePutMCPConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	var payload deerMcpConfig
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	path := s.mcpConfigWritePath()
+	root, err := config.LoadFile(path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	root.Custom.MCPServers = deerMCPPayloadToTomlServers(&payload)
+	if err := config.SaveFile(path, root); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	toolsmcp.InvalidateToolCache()
+	_, warmErr := toolsmcp.GetAllToolGroups()
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNotImplemented)
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"detail": "MCP config update is not supported; edit LGINX_CONFIG TOML or config/config.toml",
+	detail := "MCP servers written; tool cache refreshed. Stdio MCP processes from earlier runs may linger until gateway restart."
+	if warmErr != nil {
+		detail = "MCP servers written; cache invalidated but rebuild failed: " + warmErr.Error()
+	}
+	sendJSON(w, map[string]any{
+		"success":              true,
+		"path":                   path,
+		"detail":                 detail,
+		"hot_reload_supported":   true,
+		"hot_reload_warm_ok":     warmErr == nil,
+	})
+}
+
+func (s *Server) handlePostMCPReload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, _ = io.Copy(io.Discard, r.Body)
+	toolsmcp.InvalidateToolCache()
+	_, err := toolsmcp.GetAllToolGroups()
+	if err != nil {
+		sendJSON(w, map[string]any{
+			"success": false,
+			"detail":  "MCP cache cleared; rebuild failed: " + err.Error(),
+		})
+		return
+	}
+	sendJSON(w, map[string]any{
+		"success": true,
+		"detail":  "MCP tool cache rebuilt from config.",
 	})
 }
 
@@ -544,11 +716,48 @@ func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
-	sendJSON(w, deerSuggestionsResponse{Suggestions: []string{}})
+	var body struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	last := ""
+	recent := make([]string, 0, 8)
+	for _, m := range body.Messages {
+		role := strings.TrimSpace(m.Role)
+		if role == "" {
+			role = "user"
+		}
+		line := strings.TrimSpace(m.Content)
+		recent = append(recent, role+": "+line)
+	}
+	if n := len(body.Messages); n > 0 {
+		last = strings.TrimSpace(body.Messages[n-1].Content)
+	}
+	if llmOut, err := suggestionsFromLLM(r.Context(), recent); err == nil && len(llmOut) > 0 {
+		sendJSON(w, deerSuggestionsResponse{Suggestions: llmOut})
+		return
+	}
+	suggestions := []string{
+		"Summarize the key points so far.",
+		"What are the next concrete steps?",
+		"Explain this in simpler terms.",
+	}
+	if last != "" {
+		runes := []rune(last)
+		snip := last
+		if len(runes) > 48 {
+			snip = string(runes[:47]) + "…"
+		}
+		suggestions[0] = "Go deeper on: " + snip
+	}
+	sendJSON(w, deerSuggestionsResponse{Suggestions: suggestions})
 }
 
 func (s *Server) registerDeerRoutes() {
+	s.mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /models", s.handleListModels)
 	s.mux.HandleFunc("GET /models/{model_name}", s.handleGetModel)
@@ -565,6 +774,24 @@ func (s *Server) registerDeerRoutes() {
 
 	s.mux.HandleFunc("GET /mcp/config", s.handleGetMCPConfig)
 	s.mux.HandleFunc("PUT /mcp/config", s.handlePutMCPConfig)
+	s.mux.HandleFunc("POST /mcp/reload", s.handlePostMCPReload)
 
 	s.mux.HandleFunc("POST /threads/{thread_id}/suggestions", s.handleSuggestions)
+
+	// Deer management UI may call /api/agents after proxy strip; mirror /v1/agents list as GET /agents.
+	s.mux.HandleFunc("GET /agents", s.handleDeerListAgentsAlias)
+}
+
+func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"openapi":"3.1.0","info":{"title":"lginx-gateway","version":"0.1.0"},"paths":{"/health":{"get":{"summary":"health"}},"/models":{"get":{"summary":"list models"}},"/memory":{"get":{"summary":"Deer-shaped memory"}},"/mcp/config":{"get":{},"put":{}}}}`)
+}
+
+func (s *Server) handleDeerListAgentsAlias(w http.ResponseWriter, r *http.Request) {
+	// Deer proxy may expose GET /api/agents → /agents here (same payload as GET /v1/agents).
+	s.handleListAgents(w, r)
 }

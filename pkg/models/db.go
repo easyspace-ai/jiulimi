@@ -38,5 +38,12 @@ func InitDB(dsn string, driver string) error {
 		&Agent{},
 		&SkillLib{},
 		&AgentSkill{},
+		&ModelProvider{},
+		&ProviderModel{},
+		&ChatThread{},
+		&ChatMessage{},
+		&ProjectWorkspaceRow{},
+		&ProjectUploadIndex{},
+		&ProjectWorkIndex{},
 	)
 }

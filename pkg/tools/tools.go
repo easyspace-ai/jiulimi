@@ -11,11 +11,16 @@ import (
 	"lginx/pkg/tools/file"
 	"lginx/pkg/tools/git"
 	"lginx/pkg/tools/mcp"
+	"lginx/pkg/tools/plantodos"
+	"lginx/pkg/tools/presentfile"
 	"lginx/pkg/tools/scheduler"
 	"lginx/pkg/tools/script/bun"
 	"lginx/pkg/tools/script/uv"
 	"lginx/pkg/tools/search"
 	"lginx/pkg/tools/ssh"
+	"lginx/pkg/tools/agentbootstrap"
+	"lginx/pkg/tools/spawn"
+	"lginx/pkg/tools/task"
 	"lginx/pkg/tools/todo"
 	"fmt"
 	"os"
@@ -29,28 +34,42 @@ func workspacePath() string {
 	return common.WorkspaceDir()
 }
 
-func GetToolsByName(name string) ([]tool.BaseTool, error) {
+func GetToolsByName(ctx context.Context, name string) ([]tool.BaseTool, error) {
+	base := workspacePath()
+	if d := ThreadFileWorkspaceFromContext(ctx); d != "" {
+		base = d
+	}
 	switch name {
 	case "file":
-		fileTools, err := file.NewFileTools(workspacePath())
+		fileTools, err := file.NewFileTools(base)
 		if err != nil {
 			return nil, fmt.Errorf("初始化文件工具失败: %w", err)
 		}
 		return fileTools.GetTools()
 	case "git":
-		gitTools, err := git.NewGitTools(workspacePath())
+		gitTools, err := git.NewGitTools(base)
 		if err != nil {
 			return nil, fmt.Errorf("初始化Git工具失败: %w", err)
 		}
 		return gitTools.GetTools()
 	case "excel":
-		excelTools, err := excel.NewExcelTools(workspacePath())
+		excelTools, err := excel.NewExcelTools(base)
 		if err != nil {
 			return nil, fmt.Errorf("初始化Excel工具失败: %w", err)
 		}
 		return excelTools.GetTools()
+	case "father":
+		return agentbootstrap.GetTools()
+	case "task":
+		return task.GetTools()
+	case "spawn":
+		return spawn.GetTools()
+	case "plantodos":
+		return plantodos.GetTools()
+	case "presentfile":
+		return presentfile.GetTools()
 	case "todo":
-		todoTools, err := todo.NewTodoTools(workspacePath())
+		todoTools, err := todo.NewTodoTools(base)
 		if err != nil {
 			return nil, fmt.Errorf("初始化Todo工具失败: %w", err)
 		}
@@ -72,7 +91,7 @@ func GetToolsByName(name string) ([]tool.BaseTool, error) {
 		})
 		return sshTools.GetTools()
 	case "command":
-		return command.NewCommandTools(workspacePath()).GetTools()
+		return command.NewCommandTools(base).GetTools()
 	case "scheduler":
 		s, err := scheduler.InitGlobal(workspacePath())
 		if err != nil {
@@ -87,13 +106,13 @@ func GetToolsByName(name string) ([]tool.BaseTool, error) {
 	case "doc":
 		return doc.GetTools()
 	case "uv":
-		uvTools, err := uv.NewUVTools(workspacePath())
+		uvTools, err := uv.NewUVTools(base)
 		if err != nil {
 			return nil, fmt.Errorf("初始化 uv 工具失败: %w", err)
 		}
 		return uvTools.GetTools()
 	case "bun":
-		bunTools, err := bun.NewBunTools(workspacePath())
+		bunTools, err := bun.NewBunTools(base)
 		if err != nil {
 			return nil, fmt.Errorf("初始化 bun 工具失败: %w", err)
 		}
@@ -111,6 +130,6 @@ func BuiltinToolNames() []string {
 	return []string{
 		"file", "git", "excel", "todo", "ssh",
 		"command", "scheduler", "search", "fetch", "doc",
-		"uv", "bun",
+		"uv", "bun", "presentfile",
 	}
 }

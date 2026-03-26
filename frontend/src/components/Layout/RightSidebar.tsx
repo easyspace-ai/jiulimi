@@ -1,5 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useAppStore } from '../../stores'
+import { useProjectWorkspaceStore } from '@/stores/projectWorkspaceStore'
+import { useLginxChatStore } from '@/stores/useLginxChatStore'
+import { StandaloneChatPanel } from '@/components/lginx-chat/StandaloneChatPanel'
 import { BacklinksPanel } from '../Backlinks/BacklinksPanel'
 import { OutlinePanel } from '../Outline/OutlinePanel'
 import { GraphPanel } from '../Graph/GraphPanel'
@@ -365,9 +368,20 @@ function ThemePanel() {
 }
 
 export function RightSidebar() {
-  const { rightActivePanel } = useAppStore()
+  const { rightActivePanel, leftActivePanel } = useAppStore()
   const selectedAgentId = useAgentWorkspaceStore((s) => s.selectedAgentId)
+  const activeProjectId = useProjectWorkspaceStore((s) => s.activeProjectId)
+  const chatThreads = useLginxChatStore((s) => s.threads)
+  const chatCurrentThreadId = useLginxChatStore((s) => s.currentThreadId)
   const [pluginPanels, setPluginPanels] = useState<PluginPanel[]>([])
+
+  const projectPanelHeader = useMemo(() => {
+    if (leftActivePanel !== 'projects' || !activeProjectId) return null as string | null
+    if (!chatCurrentThreadId) return '项目对话'
+    const th = chatThreads.find((x) => x.id === chatCurrentThreadId)
+    const tit = th?.metadata?.title?.trim()
+    return tit || '项目对话'
+  }, [leftActivePanel, activeProjectId, chatCurrentThreadId, chatThreads])
 
   // Load plugin panels from backend
   useEffect(() => {
@@ -384,6 +398,10 @@ export function RightSidebar() {
   }, [])
 
   const renderPanel = () => {
+    if (leftActivePanel === 'projects' && activeProjectId) {
+      return <StandaloneChatPanel embedded />
+    }
+
     // 如果有插件面板，优先显示插件面板
     if (pluginPanels.length > 0) {
       return (
@@ -419,10 +437,11 @@ export function RightSidebar() {
     >
       {/* 面板标题 */}
       <div className="h-8 flex items-center px-3 border-b border-border">
-        <span className="text-xs font-medium text-muted-foreground uppercase">
-          {rightActivePanel === 'backlinks' && '反向链接'}
-          {rightActivePanel === 'outline' && (selectedAgentId ? '会话' : '大纲')}
-          {rightActivePanel === 'graph' && '关系图'}
+        <span className="max-w-[min(20rem,100%)] truncate text-xs font-medium uppercase text-muted-foreground">
+          {projectPanelHeader}
+          {!(leftActivePanel === 'projects' && activeProjectId) && rightActivePanel === 'backlinks' && '反向链接'}
+          {!(leftActivePanel === 'projects' && activeProjectId) && rightActivePanel === 'outline' && (selectedAgentId ? '会话' : '大纲')}
+          {!(leftActivePanel === 'projects' && activeProjectId) && rightActivePanel === 'graph' && '关系图'}
         </span>
       </div>
 

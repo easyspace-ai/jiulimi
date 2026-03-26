@@ -118,6 +118,25 @@ func (m *Manager) processDebounceQueue() {
 	}
 }
 
+// FlushDebounceNow runs any pending debounced extract immediately (e.g. end of harness turn).
+func (m *Manager) FlushDebounceNow(ctx context.Context) {
+	m.debounceMu.Lock()
+	if m.debounceTimer != nil {
+		m.debounceTimer.Stop()
+		m.debounceTimer = nil
+	}
+	queue := make(map[string]*queuedExtract)
+	for k, v := range m.debounceQueue {
+		queue[k] = v
+	}
+	m.debounceQueue = make(map[string]*queuedExtract)
+	m.debounceMu.Unlock()
+
+	for sessionID, task := range queue {
+		m.doExtractAndStore(ctx, task.messages, sessionID)
+	}
+}
+
 // doExtractAndStore 实际执行提取（无防抖）
 func (m *Manager) doExtractAndStore(ctx context.Context, messages []Message, sessionID string) {
 	m.wg.Add(1)

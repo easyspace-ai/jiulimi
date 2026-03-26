@@ -117,6 +117,25 @@ lginx/
 
 `pkg/agentutil` 已废弃占位，请使用 `pkg/harness/agent`。
 
+### Deer Ultra 对齐：线程 / 消息 metadata
+
+与 Deer LangGraph `context` 对齐的键（可放在 **thread** `metadata` 或 **发送消息** `metadata`，后者覆盖前者；`AgentSpec` 指针字段可作默认值）：
+
+| 键 | 说明 |
+|----|------|
+| `deer_mode` | `flash` / `standard` / `pro` / `ultra`，一次设定 `thinking_enabled` + `is_plan_mode` + `subagent_enabled` |
+| `thinking_enabled` | `true` / `false` — 是否启用 extended reasoning（OpenAI 路径映射 `ReasoningEffort`） |
+| `is_plan_mode` | 为 `true` 时注入计划上下文并启用 `write_todos`（工具组 `plantodos`） |
+| `subagent_enabled` | 为 `false` 时从本轮工具集移除 `task` / `spawn` |
+| `max_concurrent_subagents` | 每轮最多子代理委派次数（2–4，默认 3） |
+| `reasoning_effort` | `minimal` / `low` / `medium` / `high`（主要影响 OpenAI 兼容） |
+
+默认工具集（`runtime.DefaultAgentSpec`）含 `task`、`spawn`、`plantodos`；是否实际挂载由上述开关过滤。
+
+### 进程内消息总线（可选）
+
+[`pkg/bus`](pkg/bus) 提供 `MessageBus` + `Loop`，用于之后用与 HTTP 相同的 `LocalClient` 处理飞书/定时等入站消息（思路参考 nanobot-go/OpenClaw）。
+
 ---
 
 ### pkg/models/ - GORM 模型
@@ -128,7 +147,7 @@ lginx/
 ### pkg/harness/middleware/ - 中间件链 (11个)
 - 框架：`Middleware` / `Register` / `ExecuteChain`（Before → Main → After）
 - **已落地**：`ThreadDataMiddleware`(10)、`UploadsMiddleware`(20)、`SandboxMiddleware`(30)
-- **半落地（noop + 可选调试日志）**：`DanglingToolCall`(40)、`Summarization`(50)、`TodoList`(60)、`Title`(70)、`Memory`(80)、`ViewImage`(90)、`SubagentLimit`(95)、`Clarification`(999)
+- **半落地**：`DanglingToolCall`(40) 悬垂 tool 修复；`Summarization`(50) 环境变量；`TodoList`(60) 在 `is_plan_mode` 下注入 `write_todos` / `todos.json`；`Title`(70)；`Memory`(80)；`ViewImage`(90)；`SubagentLimit`(95)；`Clarification`(999)
 
 ---
 

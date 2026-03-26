@@ -74,7 +74,7 @@ export function LginxMessageList() {
             }}
             streaming
             reasoning={streamingReasoningText ? streamingReasoningText : undefined}
-            tools={streamingTools.length > 0 ? streamingTools : undefined}
+            toolRuns={streamingTools.length > 0 ? streamingTools : undefined}
             toolOutput={streamingToolOutput ? streamingToolOutput : undefined}
           />
         )}

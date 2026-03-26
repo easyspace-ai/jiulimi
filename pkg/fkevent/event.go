@@ -23,8 +23,10 @@ type Event struct {
 	Detail           string            `json:"detail,omitempty"`
 	ReasoningContent string            `json:"reasoning_content,omitempty"` // 推理模型思考内容
 	ToolCalls        []schema.ToolCall `json:"tool_calls,omitempty"`
-	ActionType       string            `json:"action_type,omitempty"`
-	Error            string            `json:"error,omitempty"`
+	// ToolName is set for tool_result events (schema.Message.ToolName).
+	ToolName   string `json:"tool_name,omitempty"`
+	ActionType string `json:"action_type,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 // formatRunPath 将运行路径格式化为字符串
@@ -120,6 +122,7 @@ func handleRegularMessage(ctx context.Context, event *adk.AgentEvent, msg *schem
 		RunPath:          formatRunPath(event.RunPath),
 		Content:          msg.Content,
 		ReasoningContent: msg.ReasoningContent,
+		ToolName:         msg.ToolName,
 	}
 
 	if len(msg.ToolCalls) > 0 {
@@ -199,6 +202,7 @@ func handleStreamingMessage(ctx context.Context, event *adk.AgentEvent, stream *
 					AgentName: event.AgentName,
 					RunPath:   formatRunPath(event.RunPath),
 					Content:   chunk.Content,
+					ToolName:  chunk.ToolName,
 				}); err != nil {
 					return err
 				}

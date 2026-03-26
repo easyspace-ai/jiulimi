@@ -13,13 +13,15 @@ import {
   Calculator,
   Bot,
   Sparkles,
+  MessageSquare,
+  FolderKanban,
 } from 'lucide-react'
 import { useAppStore } from '../../stores'
 import { PluginAPI } from '../../lib/plugins/api'
 import type { PluginMenu } from '../../lib/plugins/types'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspaceStore'
 
-type LeftPanel = 'files' | 'search' | 'tags' | 'plugins' | 'agents' | 'skills'
+type LeftPanel = 'chat' | 'files' | 'search' | 'tags' | 'plugins' | 'agents' | 'skills' | 'projects'
 
 export function ActivityBar() {
   const {
@@ -118,6 +120,30 @@ export function ActivityBar() {
     <div className="flex flex-col w-12 bg-sidebar border-r border-border text-sidebar-foreground">
       {/* 左侧面板切换按钮 */}
       <div className="flex flex-col">
+        <button
+          onClick={() => handleSetLeftPanel('chat')}
+          className={`p-3 flex items-center justify-center transition-colors ${
+            leftActivePanel === 'chat'
+              ? 'bg-primary/10 text-primary border-r-2 border-primary'
+              : 'hover:bg-nav-hover text-muted-foreground'
+          }`}
+          title="对话（通用会话）"
+        >
+          <MessageSquare size={20} />
+        </button>
+
+        <button
+          onClick={() => handleSetLeftPanel('projects')}
+          className={`p-3 flex items-center justify-center transition-colors ${
+            leftActivePanel === 'projects'
+              ? 'bg-primary/10 text-primary border-r-2 border-primary'
+              : 'hover:bg-nav-hover text-muted-foreground'
+          }`}
+          title="项目管理"
+        >
+          <FolderKanban size={20} />
+        </button>
+
         <button
           onClick={() => handleSetLeftPanel('files')}
           className={`p-3 flex items-center justify-center transition-colors ${

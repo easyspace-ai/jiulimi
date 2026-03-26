@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"lginx/pkg/harness/memory"
 	"lginx/pkg/harness/runtime"
 	"lginx/pkg/harness/state"
+	"lginx/pkg/models"
 	"lginx/pkg/skillhub"
 )
 
@@ -33,6 +35,7 @@ type Server struct {
 	skillsDir string
 	models    *ModelsRegistry
 	memory    *memory.Manager
+	projects  *ProjectStore
 }
 
 // NewServer creates a new Gateway API server. father/hub may be nil (agent/skill routes return 503).
@@ -49,6 +52,7 @@ func NewServer(c client.DeerFlowClient, father *father.FatherAgent, hub *skillhu
 		skillsDir: skillsDir,
 		models:    NewModelsRegistry(dataDir),
 		memory:    mem,
+		projects:  NewProjectStore(filepath.Join(dataDir, "projects.json"), models.DB),
 	}
 	s.registerRoutes()
 	s.registerDeerRoutes()
@@ -59,6 +63,7 @@ func NewServer(c client.DeerFlowClient, father *father.FatherAgent, hub *skillhu
 func (s *Server) registerRoutes() {
 	// Thread endpoints
 	s.mux.HandleFunc("POST /v1/threads", s.handleCreateThread)
+	s.mux.HandleFunc("PATCH /v1/threads/{thread_id}", s.handlePatchThread)
 	s.mux.HandleFunc("GET /v1/threads/{thread_id}", s.handleGetThread)
 	s.mux.HandleFunc("DELETE /v1/threads/{thread_id}", s.handleDeleteThread)
 	s.mux.HandleFunc("GET /v1/threads", s.handleListThreads)
@@ -70,9 +75,19 @@ func (s *Server) registerRoutes() {
 	// Streaming endpoint
 	s.mux.HandleFunc("POST /v1/threads/{thread_id}/messages/stream", s.handleStreamMessage)
 
-	// Agents
+	// Agents (specific paths before /v1/agents/{id})
+	s.mux.HandleFunc("GET /v1/workspace/father-agent", s.handleFatherAgentInfo)
+	s.mux.HandleFunc("GET /v1/agents/check", s.handleAgentNameCheck)
 	s.mux.HandleFunc("GET /v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /v1/agents", s.handleCreateAgent)
+	s.mux.HandleFunc("GET /v1/agents/{id}/files", s.handleListAgentBundleFiles)
+	s.mux.HandleFunc("POST /v1/agents/{id}/files", s.handlePostAgentBundleFileJSON)
+	s.mux.HandleFunc("POST /v1/agents/{id}/directories", s.handleCreateAgentBundleDir)
+	s.mux.HandleFunc("GET /v1/agents/{id}/file", s.handleReadAgentBundleFile)
+	s.mux.HandleFunc("PUT /v1/agents/{id}/file", s.handleWriteAgentBundleFile)
+	s.mux.HandleFunc("DELETE /v1/agents/{id}/file", s.handleDeleteAgentBundleFile)
+	s.mux.HandleFunc("POST /v1/agents/{id}/skills", s.handleAddAgentSkill)
+	s.mux.HandleFunc("DELETE /v1/agents/{id}/skills/{skillId}", s.handleRemoveAgentSkill)
 	s.mux.HandleFunc("GET /v1/agents/{id}", s.handleGetAgent)
 	s.mux.HandleFunc("PUT /v1/agents/{id}", s.handleUpdateAgent)
 	s.mux.HandleFunc("DELETE /v1/agents/{id}", s.handleDeleteAgent)
@@ -88,6 +103,29 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /v1/skills/{id}", s.handleDeleteSkill)
 	s.mux.HandleFunc("GET /v1/skills/{id}", s.handleGetSkill)
 	s.mux.HandleFunc("POST /v1/skills/{id}/copy/{agentId}", s.handleCopySkillToAgent)
+
+	// Model providers (Memoh-style CRUD; merges into Deer GET /models as lgx-{uuid})
+	s.mux.HandleFunc("POST /v1/model-providers/{provider_id}/test", s.handleTestModelProvider)
+	s.mux.HandleFunc("POST /v1/model-providers/{provider_id}/import-models", s.handleImportProviderModels)
+	s.mux.HandleFunc("POST /v1/model-providers/{provider_id}/models", s.handleCreateProviderModel)
+	s.mux.HandleFunc("PATCH /v1/model-providers/{provider_id}/models/{mm_id}", s.handlePatchProviderModel)
+	s.mux.HandleFunc("DELETE /v1/model-providers/{provider_id}/models/{mm_id}", s.handleDeleteProviderModel)
+	s.mux.HandleFunc("GET /v1/model-providers/{provider_id}", s.handleGetModelProvider)
+	s.mux.HandleFunc("PATCH /v1/model-providers/{provider_id}", s.handlePatchModelProvider)
+	s.mux.HandleFunc("DELETE /v1/model-providers/{provider_id}", s.handleDeleteModelProvider)
+	s.mux.HandleFunc("GET /v1/model-providers", s.handleListModelProviders)
+	s.mux.HandleFunc("POST /v1/model-providers", s.handleCreateModelProvider)
+
+	// Projects (workspace UI); register /workspace and /order before /{id}
+	s.mux.HandleFunc("GET /v1/projects/workspace", s.handleGetProjectsWorkspace)
+	s.mux.HandleFunc("PUT /v1/projects/workspace", s.handlePutProjectsWorkspace)
+	s.mux.HandleFunc("PUT /v1/projects/order", s.handlePutProjectsOrder)
+	s.mux.HandleFunc("POST /v1/projects", s.handlePostProject)
+	s.mux.HandleFunc("GET /v1/projects/{id}/uploads", s.handleGetProjectUploads)
+	s.mux.HandleFunc("GET /v1/projects/{id}/works", s.handleGetProjectWorks)
+	s.mux.HandleFunc("GET /v1/projects/{id}", s.handleGetProject)
+	s.mux.HandleFunc("PATCH /v1/projects/{id}", s.handlePatchProject)
+	s.mux.HandleFunc("DELETE /v1/projects/{id}", s.handleDeleteProject)
 }
 
 // ServeHTTP implements http.Handler
@@ -140,10 +178,11 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) {
 	req := &client.ListThreadsRequest{
-		Limit:   parseIntQuery(r, "limit", 20),
-		After:   r.URL.Query().Get("after"),
-		Before:  r.URL.Query().Get("before"),
-		AgentID: r.URL.Query().Get("agent_id"),
+		Limit:            parseIntQuery(r, "limit", 20),
+		After:            r.URL.Query().Get("after"),
+		Before:           r.URL.Query().Get("before"),
+		AgentID:          r.URL.Query().Get("agent_id"),
+		ParentThreadID:   r.URL.Query().Get("parent_thread_id"),
 	}
 
 	resp, err := s.client.ListThreads(r.Context(), req)

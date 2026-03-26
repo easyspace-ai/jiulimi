@@ -1,8 +1,10 @@
 package tests
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +16,15 @@ import (
 	apigateway "lginx/internal/app/gateway"
 	"lginx/pkg/harness/client"
 	"lginx/pkg/harness/memory"
+	"lginx/pkg/models"
 )
 
 func newDeerTestServer(t *testing.T, dataDir string) http.Handler {
 	t.Helper()
+	dbPath := filepath.Join(dataDir, "deer_gateway_test.db")
+	if err := models.InitDB(dbPath, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
 	ts := client.NewInMemoryThreadStore()
 	ms := client.NewInMemoryMessageStore()
 	c := client.NewLocalClient(ts, ms)
@@ -25,6 +32,20 @@ func newDeerTestServer(t *testing.T, dataDir string) http.Handler {
 	_ = os.MkdirAll(skillsDir, 0755)
 	mem := memory.NewManager(dataDir, apigateway.NoopMemoryLLM{})
 	return apigateway.NewServer(c, nil, nil, nil, dataDir, skillsDir, mem)
+}
+
+func TestDeerGatewayOpenAPI(t *testing.T) {
+	dir := t.TempDir()
+	srv := newDeerTestServer(t, dir)
+	req := httptest.NewRequest(http.MethodGet, "/openapi.json", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("openapi %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "openapi") {
+		t.Fatal("expected openapi field in body")
+	}
 }
 
 func TestDeerGatewayHealth(t *testing.T) {
@@ -161,11 +182,47 @@ func TestDeerGatewayMemoryAndMCPStub(t *testing.T) {
 		t.Fatalf("mcp %d", rec3.Code)
 	}
 
-	req4 := httptest.NewRequest(http.MethodPut, "/mcp/config", strings.NewReader(`{}`))
+	req4 := httptest.NewRequest(http.MethodPut, "/mcp/config", strings.NewReader(`{"mcp_servers":{}}`))
 	rec4 := httptest.NewRecorder()
 	srv.ServeHTTP(rec4, req4)
-	if rec4.Code != http.StatusNotImplemented {
-		t.Fatalf("mcp put %d", rec4.Code)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("mcp put %d %s", rec4.Code, rec4.Body.String())
+	}
+}
+
+func TestDeerGatewaySkillZipArtifact(t *testing.T) {
+	dir := t.TempDir()
+	skillsDir := filepath.Join(dir, "skills")
+	_ = os.MkdirAll(skillsDir, 0755)
+	zf := filepath.Join(skillsDir, "demo.skill")
+	f, err := os.Create(zf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("notes/hello.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "# hi"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newDeerTestServer(t, dir)
+	req := httptest.NewRequest(http.MethodGet, "/threads/t1/artifacts/mnt/skills/demo.skill/notes/hello.md", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("artifact %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "hi") {
+		t.Fatal("expected markdown body from zip")
 	}
 }
 

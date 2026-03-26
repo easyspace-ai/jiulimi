@@ -2,20 +2,30 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"lginx/agents/father"
 	"lginx/internal/app/gateway"
+	"lginx/pkg/bus"
 	"lginx/pkg/clawhub"
 	"lginx/pkg/env"
 	"lginx/pkg/harness/client"
+	"lginx/pkg/harness/ingress"
 	"lginx/pkg/harness/memory"
 	"lginx/pkg/harness/middleware"
+	"lginx/pkg/harness/subagent"
 	"lginx/pkg/models"
 	"lginx/pkg/skillhub"
+	"lginx/pkg/tools/agentbootstrap"
+	"lginx/pkg/tools/scheduler"
+	"lginx/pkg/tools/spawn"
+	"lginx/pkg/tools/task"
 	local "lginx/pkg/harness/sandbox/local"
 )
 
@@ -52,17 +62,72 @@ func main() {
 	}
 
 	hub := skillhub.NewSkillHub(models.DB, dataDir)
-	f := father.NewFatherAgent(models.DB, hub)
+	f := father.NewFatherAgent(models.DB, hub, dataDir)
+	if err := f.EnsureDefaultFatherAgent(context.Background()); err != nil {
+		log.Fatalf("father agent: %v", err)
+	}
+	agentbootstrap.RunBootstrap = func(ctx context.Context, agentName, soul, description string) (string, error) {
+		agt, err := f.SetupAgentBootstrap(ctx, agentName, soul, description)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Agent '%s' created (id=%s). Open it from the Agent list to chat or edit SOUL.md / config.yaml.", agt.Name, agt.ID), nil
+	}
 
 	provider := local.NewLocalProvider(dataDir, skillsDir)
 	middleware.RegisterDefaultMiddlewares(provider)
+	ex := subagent.NewExecutorFromEnv(&subagent.HarnessAgentRunner{BaseSpec: nil})
+	subagent.SetGlobalExecutor(ex)
+	task.RunSubtask = func(ctx context.Context, c task.SubtaskCall) (string, error) {
+		label := strings.TrimSpace(c.Description)
+		if label == "" {
+			label = c.SubagentType
+		}
+		if label == "" {
+			label = "subtask"
+		}
+		var parentThread string
+		if st := middleware.StateFromContext(ctx); st != nil {
+			parentThread = st.ThreadID
+		}
+		return ex.RunTaskSyncExtended(ctx, label, c.Prompt, c.SubagentType, c.MaxTurns, c.Description, parentThread)
+	}
 
-	ts := client.NewInMemoryThreadStore()
-	ms := client.NewInMemoryMessageStore()
+	ts := client.NewSQLThreadStore(models.DB)
+	ms := client.NewSQLMessageStore(models.DB)
 	resolver := gateway.FatherResolver(f)
-	c := client.NewLocalClientWithAgentAndResolver(ts, ms, nil, resolver)
-
 	mem := memory.NewManager(dataDir, gateway.NoopMemoryLLM{})
+	c := client.NewLocalClientWithAgentResolverAndMemory(ts, ms, nil, resolver, mem)
+	c.SetManagedModelLookup(gateway.ManagedModelLookup())
+
+	if strings.TrimSpace(os.Getenv("LGINX_BUS_LOOP")) == "1" {
+		b := bus.NewMessageBus(128)
+		loop := bus.NewLoop(bus.LoopConfig{
+			Bus:     b,
+			Handler: ingress.HandleInboundWithClient(c),
+		})
+		go func() {
+			if err := loop.Run(context.Background()); err != nil && err != context.Canceled {
+				log.Printf("lginx bus loop exited: %v", err)
+			}
+		}()
+		sched, err := scheduler.InitGlobal(dataDir)
+		if err != nil {
+			log.Printf("scheduler init: %v", err)
+		} else if sched != nil {
+			sched.SetExecutor(ingress.NewCronToBusExecutor(b))
+			sched.Start()
+			log.Printf("lginx bus+cron: inbound loop on; cron publishes to LGINX_CRON_BUS_THREAD_ID")
+		}
+	}
+
+	spawn.RunSpawn = func(ctx context.Context, tasks []string) (any, error) {
+		st := middleware.StateFromContext(ctx)
+		if st == nil || st.ThreadID == "" {
+			return nil, fmt.Errorf("spawn requires active harness thread (missing state)")
+		}
+		return c.RunSpawnTasks(ctx, st.ThreadID, tasks)
+	}
 
 	addr := ":8080"
 	if v := os.Getenv("LGINX_GATEWAY_ADDR"); v != "" {

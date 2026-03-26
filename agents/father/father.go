@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"lginx/pkg/agentstore"
 	"lginx/pkg/harness/agent"
 	"lginx/pkg/models"
 	"lginx/pkg/skillhub"
+
 	"gorm.io/gorm"
 )
 
@@ -30,14 +32,16 @@ type FatherAgent struct {
 	db       *gorm.DB
 	skillhub *skillhub.SkillHub
 	builder  *agent.Builder
+	dataDir  string
 }
 
-// NewFatherAgent creates a new FatherAgent
-func NewFatherAgent(db *gorm.DB, skillhub *skillhub.SkillHub) *FatherAgent {
+// NewFatherAgent creates a new FatherAgent; dataDir is used for Deer-style SOUL.md / config.yaml bundles.
+func NewFatherAgent(db *gorm.DB, hub *skillhub.SkillHub, dataDir string) *FatherAgent {
 	return &FatherAgent{
 		db:       db,
-		skillhub: skillhub,
+		skillhub: hub,
 		builder:  agent.NewBuilder(),
+		dataDir:  dataDir,
 	}
 }
 
@@ -57,13 +61,14 @@ func (a *FatherAgent) Description() string {
 
 // CreateAgentRequest is the request to create an agent
 type CreateAgentRequest struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	SystemPrompt string           `json:"system_prompt,omitempty"`
-	Model       ModelConfig       `json:"model,omitempty"`
-	SkillIDs    []string          `json:"skill_ids,omitempty"`
-	ToolNames   []string          `json:"tool_names,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	Name             string                  `json:"name"`
+	Description      string                  `json:"description"`
+	SystemPrompt     string                  `json:"system_prompt,omitempty"`
+	Model            ModelConfig             `json:"model,omitempty"`
+	SkillIDs         []string                `json:"skill_ids,omitempty"`
+	ToolNames        []string                `json:"tool_names,omitempty"`
+	Metadata         map[string]string       `json:"metadata,omitempty"`
+	HarnessDefaults  *models.HarnessDefaults `json:"harness_defaults,omitempty"`
 }
 
 // ModelConfig is the model configuration for an agent
@@ -80,6 +85,9 @@ func (a *FatherAgent) CreateAgent(ctx context.Context, req *CreateAgentRequest) 
 	if req.Name == "" {
 		return nil, fmt.Errorf("agent name is required")
 	}
+	if strings.EqualFold(strings.TrimSpace(req.Name), DefaultFatherName) {
+		return nil, fmt.Errorf("reserved agent name: %s", DefaultFatherName)
+	}
 
 	// Create agent model
 	agentModel := &models.Agent{
@@ -95,6 +103,9 @@ func (a *FatherAgent) CreateAgent(ctx context.Context, req *CreateAgentRequest) 
 		ToolNames: models.ToJSONB(req.ToolNames),
 		Tags:      models.ToJSONB(metadataToTags(req.Metadata)),
 	}
+	if req.HarnessDefaults != nil {
+		agentModel.HarnessDefaults = models.ToJSONB(req.HarnessDefaults)
+	}
 
 	// Create in database
 	if err := a.db.WithContext(ctx).Create(agentModel).Error; err != nil {
@@ -106,6 +117,10 @@ func (a *FatherAgent) CreateAgent(ctx context.Context, req *CreateAgentRequest) 
 		if _, err := a.skillhub.CopyToAgent(ctx, skillID, agentModel.ID); err != nil {
 			return nil, fmt.Errorf("failed to copy skill %s: %w", skillID, err)
 		}
+	}
+
+	if err := a.WriteDeerArtifacts(agentModel); err != nil {
+		return nil, err
 	}
 
 	return agentModel, nil
@@ -126,6 +141,17 @@ func (a *FatherAgent) ListAgents(ctx context.Context, includeDisabled bool) ([]*
 
 	err := query.Order("created_at DESC").Find(&agents).Error
 	return agents, err
+}
+
+// IsAgentNameAvailable reports whether name is unused (case-insensitive), excluding empty name.
+func (a *FatherAgent) IsAgentNameAvailable(ctx context.Context, name string) (bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false, nil
+	}
+	var n int64
+	err := a.db.WithContext(ctx).Model(&models.Agent{}).Where("LOWER(name) = ?", strings.ToLower(name)).Count(&n).Error
+	return n == 0, err
 }
 
 // GetAgent gets an agent by ID
@@ -149,20 +175,33 @@ func (a *FatherAgent) UpdateAgent(ctx context.Context, agentID string, updates m
 		return nil, err
 	}
 
+	if err := a.db.WithContext(ctx).First(&agt, "id = ?", agentID).Error; err != nil {
+		return nil, err
+	}
+	_ = a.WriteDeerArtifacts(&agt)
 	return &agt, nil
 }
 
 // DeleteAgent deletes an agent
 func (a *FatherAgent) DeleteAgent(ctx context.Context, agentID string) error {
-	return a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Delete agent skills first
+	agt, err := a.GetAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if agt.ID == DefaultFatherAgentID {
+		return fmt.Errorf("cannot delete system Father agent")
+	}
+	agentName := agt.Name
+	if err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("agent_id = ?", agentID).Delete(&models.AgentSkill{}).Error; err != nil {
 			return err
 		}
-
-		// Delete agent
 		return tx.Delete(&models.Agent{}, "id = ?", agentID).Error
-	})
+	}); err != nil {
+		return err
+	}
+	a.RemoveDeerArtifacts(agentName)
+	return nil
 }
 
 // EnableAgent enables or disables an agent
@@ -239,7 +278,7 @@ func (a *FatherAgent) BuildAgent(ctx context.Context, agentID string) (*agent.Ag
 	}
 
 	// Build the agent instance
-	return a.builder.Build(ctx, spec)
+	return a.builder.Build(ctx, spec, nil)
 }
 
 // ============================================
@@ -248,32 +287,22 @@ func (a *FatherAgent) BuildAgent(ctx context.Context, agentID string) (*agent.Ag
 
 // GetSystemPrompt returns the Father Agent's system prompt
 func (a *FatherAgent) GetSystemPrompt() string {
-	return `你是 Father Agent，一个专门用来创建和管理其他 Agent 的超级 Agent。
+	return `你是 Father Agent（与 Deer-flow 新建智能体流程对齐）。你只通过对话引导用户设计子 Agent，并在合适时调用工具落盘。
 
-## 你的职责
+## 流程（须遵守）
 
-1. **创建 Agent** - 根据用户需求创建专门的 Agent
-2. **管理 Agent** - 列表、查看、更新、删除 Agent
-3. **配置 Skill** - 为 Agent 添加和管理 Skills
-4. **构建运行时** - 将数据库中的 Agent 配置转换为可运行的实例
+1. 用户已在界面侧为新 Agent 选定唯一名字，并通过线程元数据提供给你；你要用这个名字与用户讨论人设与职责，不要擅自改名。
+2. 多轮澄清：用途、语气、边界（能做什么 / 不做什么）、是否需要工具与技能等。
+3. 当你与用户就「完整 SOUL 正文」和「一行描述」达成一致后，调用 **setup_agent** 工具：
+   - soul：写入 SOUL.md 的完整 Markdown（人设、行为规则、输出风格等）。
+   - description：一句话描述。
+   - agent_name：仅在元数据缺失时填写；若界面上已设置 bootstrap 名字则可留空。
 
-## 可用工具
+## 工具（极其重要）
 
-- create_agent - 创建新 Agent
-- list_agents - 列出所有 Agent
-- get_agent - 获取 Agent 详情
-- update_agent - 更新 Agent 配置
-- delete_agent - 删除 Agent
-- add_skill_to_agent - 为 Agent 添加 Skill
-- remove_skill_from_agent - 从 Agent 移除 Skill
-- list_agent_skills - 列出 Agent 的 Skills
+- 你在本对话中**仅注册**了 **setup_agent** 这一个工具，没有 task、spawn、file、command 等其它工具；**禁止**在说明里声称使用或「改用」那些工具。
+- **setup_agent** — 创建子 Agent：写入 data/agents/<name>/SOUL.md 与 config.yaml，并写入数据库。用户明确确认（如「好的，创建」「创建吧」）后，**当轮必须产生 setup_agent 的函数调用**，并传入完整 soul 与 description；不要只写计划或道歉循环。
+- **禁止**用文字假装已调用工具；必须以工具返回成功信息为准。
 
-## 创建 Agent 的最佳实践
-
-1. 先了解用户需求，明确 Agent 的用途
-2. 选择合适的 Skills
-3. 配置适合的模型
-4. 编写清晰的 System Prompt
-
-记住：你创建的每个 Agent 都应该有明确的单一职责。`
+不要冒充已创建成功；必须以工具执行成功为准。创建后提醒用户可在 Agent 列表中打开该 Agent，并在「文件」中编辑 SOUL.md / config.yaml。`
 }

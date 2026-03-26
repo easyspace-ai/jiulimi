@@ -1,3 +1,9 @@
+import type { DeerModelsResponse } from '@/types/deer-gateway'
+import type {
+  ProjectsWorkspaceSnapshot,
+  ProjectUploadIndexRow,
+  ProjectWorkIndexRow,
+} from '@/types/projects'
 import type {
   Thread,
   CreateThreadRequest,
@@ -10,11 +16,43 @@ import type {
   Skill,
   MarketExploreResult,
   MarketSearchResponse,
+  ImportModelsResponse,
+  ModelProviderDetailResponse,
+  ModelProviderListResponse,
+  ModelProviderSummary,
+  ProviderModelEntry,
+  TestModelProviderResponse,
+  AgentNameCheckResult,
+  FatherAgentInfo,
+  AgentSkill,
+  ListAgentBundleResponse,
+  UpdateAgentRequest,
 } from '@/types/lginx'
 
 const API_BASE = import.meta.env.VITE_LGINX_API_URL || '/api/v1'
+/** Deer-shaped routes proxied at /api → gateway root (not under /v1). */
+const DEER_API_BASE = import.meta.env.VITE_LGINX_DEER_API_URL || '/api'
 
 class LginxApiClient {
+  private async deerRequest<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    const url = `${DEER_API_BASE}${endpoint}`
+    const response = await fetch(url, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers,
+      },
+      ...options,
+    })
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(text || response.statusText)
+    }
+    if (response.status === 204) {
+      return undefined as T
+    }
+    return response.json()
+  }
+
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = `${API_BASE}${endpoint}`
     const response = await fetch(url, {
@@ -42,6 +80,31 @@ class LginxApiClient {
     }
 
     return response.json()
+  }
+
+  async getProjectsWorkspace(): Promise<ProjectsWorkspaceSnapshot> {
+    return this.request<ProjectsWorkspaceSnapshot>('/projects/workspace')
+  }
+
+  async putProjectsWorkspace(body: ProjectsWorkspaceSnapshot): Promise<ProjectsWorkspaceSnapshot> {
+    return this.request<ProjectsWorkspaceSnapshot>('/projects/workspace', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  }
+
+  /** 库表 lgx_project_uploads，便于列表页只拉元数据 */
+  async listProjectUploads(projectId: string): Promise<ProjectUploadIndexRow[]> {
+    return this.request<ProjectUploadIndexRow[]>(
+      `/projects/${encodeURIComponent(projectId)}/uploads`
+    )
+  }
+
+  /** 库表 lgx_project_works */
+  async listProjectWorks(projectId: string): Promise<ProjectWorkIndexRow[]> {
+    return this.request<ProjectWorkIndexRow[]>(
+      `/projects/${encodeURIComponent(projectId)}/works`
+    )
   }
 
   async listThreads(params?: {
@@ -142,8 +205,79 @@ class LginxApiClient {
     return this.request<Agent>(`/agents/${id}`)
   }
 
+  async updateAgent(id: string, body: UpdateAgentRequest): Promise<Agent> {
+    return this.request<Agent>(`/agents/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  }
+
   async deleteAgent(id: string): Promise<void> {
     await this.request<void>(`/agents/${id}`, { method: 'DELETE' })
+  }
+
+  async getFatherAgentInfo(): Promise<FatherAgentInfo> {
+    return this.request<FatherAgentInfo>('/workspace/father-agent')
+  }
+
+  async checkAgentName(name: string): Promise<AgentNameCheckResult> {
+    const sp = new URLSearchParams({ name })
+    return this.request<AgentNameCheckResult>(`/agents/check?${sp}`)
+  }
+
+  async patchThreadMetadata(threadId: string, metadata: Record<string, string>): Promise<Thread> {
+    return this.request<Thread>(`/threads/${encodeURIComponent(threadId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ metadata }),
+    })
+  }
+
+  async listAgentBundleFiles(agentId: string): Promise<ListAgentBundleResponse> {
+    return this.request<ListAgentBundleResponse>(`/agents/${encodeURIComponent(agentId)}/files`)
+  }
+
+  async createAgentBundleDirectory(agentId: string, path: string): Promise<void> {
+    await this.request<void>(`/agents/${encodeURIComponent(agentId)}/directories`, {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    })
+  }
+
+  async createAgentBundleFile(agentId: string, path: string, content: string): Promise<void> {
+    await this.request<void>(`/agents/${encodeURIComponent(agentId)}/files`, {
+      method: 'POST',
+      body: JSON.stringify({ path, content }),
+    })
+  }
+
+  async deleteAgentBundlePath(agentId: string, path: string): Promise<void> {
+    const sp = new URLSearchParams({ path })
+    await this.request<void>(`/agents/${encodeURIComponent(agentId)}/file?${sp}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async getAgentBundleFile(agentId: string, path: string): Promise<string> {
+    const sp = new URLSearchParams({ path })
+    const url = `${API_BASE}/agents/${encodeURIComponent(agentId)}/file?${sp}`
+    const response = await fetch(url)
+    if (!response.ok) {
+      throw new Error(await response.text())
+    }
+    return response.text()
+  }
+
+  async putAgentBundleFile(agentId: string, path: string, body: string): Promise<void> {
+    const sp = new URLSearchParams({ path })
+    const url = `${API_BASE}/agents/${encodeURIComponent(agentId)}/file?${sp}`
+    const response = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body,
+    })
+    if (!response.ok) {
+      throw new Error(await response.text())
+    }
   }
 
   /**
@@ -217,6 +351,167 @@ class LginxApiClient {
     await this.request<void>(`/skills/${skillId}/copy/${agentId}`, {
       method: 'POST',
     })
+  }
+
+  async addSkillToAgent(agentId: string, skillLibId: string): Promise<AgentSkill> {
+    return this.request<AgentSkill>(`/agents/${encodeURIComponent(agentId)}/skills`, {
+      method: 'POST',
+      body: JSON.stringify({ skill_lib_id: skillLibId }),
+    })
+  }
+
+  async removeSkillFromAgent(agentId: string, agentSkillId: string): Promise<void> {
+    await this.request<void>(
+      `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(agentSkillId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  /** GET /memory (Deer shape: user, history, facts). */
+  async getDeerMemory(): Promise<unknown> {
+    return this.deerRequest<unknown>('/memory')
+  }
+
+  /** POST /memory/reload */
+  async postDeerMemoryReload(): Promise<unknown> {
+    return this.deerRequest<unknown>('/memory/reload', { method: 'POST', body: '{}' })
+  }
+
+  /** GET /mcp/config */
+  async getDeerMCPConfig(): Promise<unknown> {
+    return this.deerRequest<unknown>('/mcp/config')
+  }
+
+  /** PUT /mcp/config */
+  async putDeerMCPConfig(body: unknown): Promise<unknown> {
+    return this.deerRequest<unknown>('/mcp/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  }
+
+  /** POST /mcp/reload (no-op beyond documentation until MCP clients are restartable in-process). */
+  async postDeerMCPReload(): Promise<unknown> {
+    return this.deerRequest<unknown>('/mcp/reload', { method: 'POST', body: '{}' })
+  }
+
+  /** GET /models (Deer list). */
+  async listDeerModels(): Promise<unknown> {
+    return this.deerRequest<unknown>('/models')
+  }
+
+  /** Typed GET /models (includes DB-backed lgx-* managed models). */
+  async listDeerModelsTyped(): Promise<DeerModelsResponse> {
+    return this.deerRequest<DeerModelsResponse>('/models')
+  }
+
+  async listModelProviders(): Promise<ModelProviderListResponse> {
+    return this.request<ModelProviderListResponse>('/model-providers')
+  }
+
+  async getModelProvider(id: string): Promise<ModelProviderDetailResponse> {
+    return this.request<ModelProviderDetailResponse>(
+      `/model-providers/${encodeURIComponent(id)}`
+    )
+  }
+
+  async createModelProvider(body: {
+    name: string
+    base_url: string
+    api_key: string
+  }): Promise<ModelProviderSummary> {
+    return this.request<ModelProviderSummary>('/model-providers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+
+  async patchModelProvider(
+    id: string,
+    body: { name?: string; base_url?: string; api_key?: string }
+  ): Promise<void> {
+    await this.request<void>(`/model-providers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  }
+
+  async deleteModelProvider(id: string): Promise<void> {
+    await this.request<void>(`/model-providers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async testModelProvider(id: string): Promise<TestModelProviderResponse> {
+    return this.request<TestModelProviderResponse>(
+      `/model-providers/${encodeURIComponent(id)}/test`,
+      { method: 'POST', body: '{}' }
+    )
+  }
+
+  async importProviderModels(id: string): Promise<ImportModelsResponse> {
+    return this.request<ImportModelsResponse>(
+      `/model-providers/${encodeURIComponent(id)}/import-models`,
+      { method: 'POST', body: '{}' }
+    )
+  }
+
+  async createProviderModel(
+    providerId: string,
+    body: { model_id: string; display_name?: string; capabilities?: string[] }
+  ): Promise<ProviderModelEntry> {
+    return this.request<ProviderModelEntry>(
+      `/model-providers/${encodeURIComponent(providerId)}/models`,
+      { method: 'POST', body: JSON.stringify(body) }
+    )
+  }
+
+  async patchProviderModel(
+    providerId: string,
+    mmId: string,
+    body: { model_id?: string; display_name?: string; capabilities?: string[] }
+  ): Promise<ProviderModelEntry> {
+    return this.request<ProviderModelEntry>(
+      `/model-providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(mmId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    )
+  }
+
+  async deleteProviderModel(providerId: string, mmId: string): Promise<void> {
+    await this.request<void>(
+      `/model-providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(mmId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  /**
+   * POST /threads/:id/uploads (multipart, field name "files").
+   */
+  async listThreadUploads(threadId: string): Promise<{
+    files: Array<{ filename?: string; virtual_path?: string; size?: number }>
+    count?: number
+  }> {
+    return this.deerRequest(
+      `/threads/${encodeURIComponent(threadId)}/uploads/list`
+    )
+  }
+
+  async uploadThreadFiles(threadId: string, files: File[]): Promise<unknown> {
+    const fd = new FormData()
+    for (const f of files) {
+      fd.append('files', f)
+    }
+    const url = `${DEER_API_BASE}/threads/${encodeURIComponent(threadId)}/uploads`
+    const response = await fetch(url, { method: 'POST', body: fd })
+    if (!response.ok) {
+      throw new Error(await response.text())
+    }
+    return response.json()
+  }
+
+  artifactUrl(threadId: string, virtualPath: string): string {
+    const p = virtualPath.replace(/^\//, '')
+    return `${DEER_API_BASE}/threads/${encodeURIComponent(threadId)}/artifacts/${p}`
   }
 }
 

@@ -19,6 +19,9 @@ type AgentSpec struct {
 	// Tool list
 	ToolNames []string `json:"tool_names"`
 
+	// ExecutionMode: "harness" (default ADK ChatModelAgent) or "research" (compose research graph).
+	ExecutionMode string `json:"execution_mode,omitempty"`
+
 	// MCP servers configuration
 	MCPServers []MCPServerConfig `json:"mcp_servers"`
 
@@ -36,6 +39,15 @@ type AgentSpec struct {
 
 	// Skills (copies)
 	Skills []AgentSkillSpec `json:"skills,omitempty"`
+
+	// Runtime defaults (Deer context.configurable). Nil means inherit from request/thread metadata or built-in defaults.
+	ThinkingEnabled        *bool   `json:"thinking_enabled,omitempty"`
+	PlanMode               *bool   `json:"is_plan_mode,omitempty"`
+	SubagentEnabled        *bool   `json:"subagent_enabled,omitempty"`
+	MaxConcurrentSubagents *int    `json:"max_concurrent_subagents,omitempty"`
+	ReasoningEffort        *string `json:"reasoning_effort,omitempty"`
+	// DeerMode optional preset (flash|standard|pro|ultra) applied after individual pointers, before thread/message metadata.
+	DeerMode *string `json:"deer_mode,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

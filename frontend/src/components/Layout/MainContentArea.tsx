@@ -1,17 +1,33 @@
 import { useAppStore } from '@/stores'
 import { useAgentWorkspaceStore } from '@/stores/agentWorkspaceStore'
 import { EnhancedMainEditor } from './EnhancedMainEditor'
-import { AgentChatPanel } from '@/components/lginx-chat/AgentChatPanel'
 import { SkillManagementMain } from '@/components/lginx/SkillManagementMain'
+import { AgentDetailShell } from '@/components/lginx/AgentDetailShell'
+import { StandaloneChatPanel } from '@/components/lginx-chat/StandaloneChatPanel'
 import { Bot } from 'lucide-react'
+import { useProjectWorkspaceStore } from '@/stores/projectWorkspaceStore'
+import { ProjectDashboard } from '@/components/projects/ProjectDashboard'
+import { ProjectDocumentEditor } from '@/components/projects/ProjectDocumentEditor'
 
 export function MainContentArea() {
   const leftActivePanel = useAppStore((s) => s.leftActivePanel)
   const selectedAgentId = useAgentWorkspaceStore((s) => s.selectedAgentId)
   const selectedAgentName = useAgentWorkspaceStore((s) => s.selectedAgentName)
+  const activeProjectId = useProjectWorkspaceStore((s) => s.activeProjectId)
+
+  if (leftActivePanel === 'projects') {
+    if (!activeProjectId) {
+      return <ProjectDashboard />
+    }
+    return <ProjectDocumentEditor projectId={activeProjectId} />
+  }
 
   if (leftActivePanel === 'skills') {
     return <SkillManagementMain />
+  }
+
+  if (leftActivePanel === 'chat') {
+    return <StandaloneChatPanel />
   }
 
   if (leftActivePanel === 'agents') {
@@ -23,7 +39,9 @@ export function MainContentArea() {
         </div>
       )
     }
-    return <AgentChatPanel agentId={selectedAgentId} agentName={selectedAgentName ?? undefined} />
+    return (
+      <AgentDetailShell agentId={selectedAgentId} agentName={selectedAgentName ?? undefined} />
+    )
   }
 
   return <EnhancedMainEditor />

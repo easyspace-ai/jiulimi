@@ -2,6 +2,8 @@
 package agentstore
 
 import (
+	"encoding/json"
+
 	"lginx/pkg/harness/agent"
 	"lginx/pkg/models"
 )
@@ -50,7 +52,19 @@ func AgentFromModel(m *models.Agent) *agent.AgentSpec {
 			StoragePath: skill.StoragePath,
 			Enabled:     skill.Enabled,
 			SortOrder:   skill.SortOrder,
+			SkillLibID:  skill.SkillLibID,
 		})
+	}
+	if len(m.HarnessDefaults) > 0 {
+		hd, err := models.FromJSONB[models.HarnessDefaults](m.HarnessDefaults)
+		if err == nil {
+			spec.ThinkingEnabled = hd.ThinkingEnabled
+			spec.PlanMode = hd.IsPlanMode
+			spec.SubagentEnabled = hd.SubagentEnabled
+			spec.MaxConcurrentSubagents = hd.MaxConcurrentSubagents
+			spec.ReasoningEffort = hd.ReasoningEffort
+			spec.DeerMode = hd.DeerMode
+		}
 	}
 	return spec
 }
@@ -73,6 +87,17 @@ func AgentSpecToModel(s *agent.AgentSpec) *models.Agent {
 		MCPServers:   models.ToJSONB(s.MCPServers),
 		Tags:         models.ToJSONB(s.Tags),
 	}
+	if s != nil && harnessDefaultsAnySet(s) {
+		hd := models.HarnessDefaults{
+			ThinkingEnabled:        s.ThinkingEnabled,
+			IsPlanMode:             s.PlanMode,
+			SubagentEnabled:        s.SubagentEnabled,
+			MaxConcurrentSubagents: s.MaxConcurrentSubagents,
+			ReasoningEffort:        s.ReasoningEffort,
+			DeerMode:               s.DeerMode,
+		}
+		m.HarnessDefaults = models.ToJSONB(hd)
+	}
 	for _, skill := range s.Skills {
 		m.Skills = append(m.Skills, models.AgentSkill{
 			ID:          skill.ID,
@@ -82,6 +107,7 @@ func AgentSpecToModel(s *agent.AgentSpec) *models.Agent {
 			StoragePath: skill.StoragePath,
 			Enabled:     skill.Enabled,
 			SortOrder:   skill.SortOrder,
+			SkillLibID:  skill.SkillLibID,
 		})
 	}
 	return m
@@ -90,4 +116,36 @@ func AgentSpecToModel(s *agent.AgentSpec) *models.Agent {
 // AgentSpecFromModel loads an Agent from DB shape into harness spec (error reserved for future validation).
 func AgentSpecFromModel(m *models.Agent) (*agent.AgentSpec, error) {
 	return AgentFromModel(m), nil
+}
+
+func harnessDefaultsAnySet(s *agent.AgentSpec) bool {
+	if s == nil {
+		return false
+	}
+	if s.ThinkingEnabled != nil || s.PlanMode != nil || s.SubagentEnabled != nil {
+		return true
+	}
+	if s.MaxConcurrentSubagents != nil || s.ReasoningEffort != nil || s.DeerMode != nil {
+		return true
+	}
+	return false
+}
+
+// HarnessDefaultsJSON returns a JSON-serializable object for API responses (never nil map keys issue).
+func HarnessDefaultsJSON(m *models.Agent) map[string]interface{} {
+	if m == nil || len(m.HarnessDefaults) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(m.HarnessDefaults)
+	if err != nil {
+		return nil
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

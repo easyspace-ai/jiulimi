@@ -35,6 +35,12 @@ func getAllMCPTools() (dtg DictToolGroup, err error) {
 
 var cachedTools DictToolGroup
 
+// InvalidateToolCache drops cached MCP tool groups so the next lookup rebuilds clients from config.
+// Previously spawned stdio MCP processes are not torn down; restart the gateway in production if needed.
+func InvalidateToolCache() {
+	cachedTools = nil
+}
+
 func GetToolsByName(toolName string) ([]tool.BaseTool, error) {
 	if cachedTools == nil {
 		var err error

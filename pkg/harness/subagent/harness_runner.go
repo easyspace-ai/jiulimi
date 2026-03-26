@@ -3,6 +3,7 @@ package subagent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"lginx/pkg/harness/agent"
 	"lginx/pkg/harness/runtime"
@@ -19,7 +20,14 @@ func (r *HarnessAgentRunner) RunAgent(ctx context.Context, agentName string, pro
 	if prompt == "" {
 		return "", fmt.Errorf("empty prompt")
 	}
-	spec := runtime.ResolveSpec(r.BaseSpec)
+	opts := RunOptionsFromContext(ctx)
+	subType := ""
+	maxTurns := 0
+	if opts != nil {
+		subType = strings.TrimSpace(opts.SubagentType)
+		maxTurns = opts.MaxTurns
+	}
+	spec := applySubagentToolProfile(runtime.ResolveSpec(r.BaseSpec), subType)
 	if agentName != "" {
 		cp := *spec
 		cp.Name = agentName
@@ -29,6 +37,58 @@ func (r *HarnessAgentRunner) RunAgent(ctx context.Context, agentName string, pro
 	if agentName == "" {
 		stID = "subagent:anonymous"
 	}
-	st := state.NewState(stID)
+	st := state.NewState(stateIDWithType(stID, subType))
+	st.Extra["is_subagent"] = true
+	if maxTurns > 0 {
+		n := maxTurns
+		if n > 200 {
+			n = 200
+		}
+		st.Extra[agent.ExtraKeyMaxIterations] = n
+	}
 	return runtime.ExecuteTurn(ctx, st, spec, nil, prompt, nil)
+}
+
+func stateIDWithType(base, subType string) string {
+	if subType == "" {
+		return base
+	}
+	return base + ":" + subType
+}
+
+func applySubagentToolProfile(spec *agent.AgentSpec, subagentType string) *agent.AgentSpec {
+	spec = stripTaskTool(spec)
+	if spec == nil {
+		return nil
+	}
+	cp := *spec
+	switch strings.ToLower(strings.TrimSpace(subagentType)) {
+	case "bash":
+		var narrowed []string
+		for _, n := range cp.ToolNames {
+			switch n {
+			case "command", "file", "fetch", "search", "doc", "git", "presentfile":
+				narrowed = append(narrowed, n)
+			}
+		}
+		if len(narrowed) > 0 {
+			cp.ToolNames = narrowed
+		}
+	}
+	return &cp
+}
+
+func stripTaskTool(spec *agent.AgentSpec) *agent.AgentSpec {
+	if spec == nil {
+		return nil
+	}
+	cp := *spec
+	var names []string
+	for _, n := range cp.ToolNames {
+		if n != "task" && n != "spawn" {
+			names = append(names, n)
+		}
+	}
+	cp.ToolNames = names
+	return &cp
 }
