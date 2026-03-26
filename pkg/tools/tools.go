@@ -1,0 +1,116 @@
+package tools
+
+import (
+	"context"
+	"lginx/pkg/common"
+	"lginx/pkg/g"
+	"lginx/pkg/tools/command"
+	"lginx/pkg/tools/doc"
+	"lginx/pkg/tools/excel"
+	"lginx/pkg/tools/fetch"
+	"lginx/pkg/tools/file"
+	"lginx/pkg/tools/git"
+	"lginx/pkg/tools/mcp"
+	"lginx/pkg/tools/scheduler"
+	"lginx/pkg/tools/script/bun"
+	"lginx/pkg/tools/script/uv"
+	"lginx/pkg/tools/search"
+	"lginx/pkg/tools/ssh"
+	"lginx/pkg/tools/todo"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/cloudwego/eino/components/tool"
+)
+
+// workspacePath 返回工作区目录路径
+func workspacePath() string {
+	return common.WorkspaceDir()
+}
+
+func GetToolsByName(name string) ([]tool.BaseTool, error) {
+	switch name {
+	case "file":
+		fileTools, err := file.NewFileTools(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化文件工具失败: %w", err)
+		}
+		return fileTools.GetTools()
+	case "git":
+		gitTools, err := git.NewGitTools(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化Git工具失败: %w", err)
+		}
+		return gitTools.GetTools()
+	case "excel":
+		excelTools, err := excel.NewExcelTools(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化Excel工具失败: %w", err)
+		}
+		return excelTools.GetTools()
+	case "todo":
+		todoTools, err := todo.NewTodoTools(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化Todo工具失败: %w", err)
+		}
+		return todoTools.GetTools()
+	case "ssh":
+		host := os.Getenv("FEIKONG_SSH_HOST")
+		username := os.Getenv("FEIKONG_SSH_USERNAME")
+		password := os.Getenv("FEIKONG_SSH_PASSWORD")
+		if host == "" || username == "" || password == "" {
+			return nil, fmt.Errorf("SSH 连接信息未配置。请设置以下环境变量：FEIKONG_SSH_HOST, FEIKONG_SSH_USERNAME, FEIKONG_SSH_PASSWORD")
+		}
+		sshTools, err := ssh.NewSSHTools(host, username, password)
+		if err != nil {
+			return nil, fmt.Errorf("初始化 SSH 工具失败: %w", err)
+		}
+		g.Cleaner.Add(func() error {
+			sshTools.Close()
+			return nil
+		})
+		return sshTools.GetTools()
+	case "command":
+		return command.NewCommandTools(workspacePath()).GetTools()
+	case "scheduler":
+		s, err := scheduler.InitGlobal(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化调度器工具失败: %w", err)
+		}
+		return s.GetTools()
+	case "search":
+		duckduckgoTool, err := search.NewDuckDuckGoTool(context.Background())
+		return []tool.BaseTool{duckduckgoTool}, err
+	case "fetch":
+		return fetch.GetTools()
+	case "doc":
+		return doc.GetTools()
+	case "uv":
+		uvTools, err := uv.NewUVTools(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化 uv 工具失败: %w", err)
+		}
+		return uvTools.GetTools()
+	case "bun":
+		bunTools, err := bun.NewBunTools(workspacePath())
+		if err != nil {
+			return nil, fmt.Errorf("初始化 bun 工具失败: %w", err)
+		}
+		return bunTools.GetTools()
+	default:
+		if name, ok := strings.CutPrefix(name, "mcp-"); ok {
+			return mcp.GetToolsByName(name)
+		}
+		return nil, fmt.Errorf("tool %s not found", name)
+	}
+}
+
+// BuiltinToolNames 返回所有内置工具组名称
+func BuiltinToolNames() []string {
+	return []string{
+		"file", "git", "excel", "todo", "ssh",
+		"command", "scheduler", "search", "fetch", "doc",
+		"uv", "bun",
+	}
+}
