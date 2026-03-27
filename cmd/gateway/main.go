@@ -66,6 +66,9 @@ func main() {
 	if err := f.EnsureDefaultFatherAgent(context.Background()); err != nil {
 		log.Fatalf("father agent: %v", err)
 	}
+	if err := gateway.SeedPPTGenerationBundle(context.Background(), hub, f, root); err != nil {
+		log.Printf("ppt skill seed: %v", err)
+	}
 	agentbootstrap.RunBootstrap = func(ctx context.Context, agentName, soul, description string) (string, error) {
 		agt, err := f.SetupAgentBootstrap(ctx, agentName, soul, description)
 		if err != nil {

@@ -80,6 +80,11 @@ func (a *AgentInstance) BuildSystemPrompt() string {
 		builder.WriteString("## Skills\n\n")
 		for _, skill := range a.Skills {
 			builder.WriteString(fmt.Sprintf("### %s\n\n", skill.Spec.Name))
+			if p := strings.TrimSpace(skill.Spec.StoragePath); p != "" {
+				builder.WriteString("Skill root (use for absolute paths to scripts in `command`):\n`")
+				builder.WriteString(p)
+				builder.WriteString("`\n\n")
+			}
 			builder.WriteString(skill.Content)
 			builder.WriteString("\n\n")
 		}
